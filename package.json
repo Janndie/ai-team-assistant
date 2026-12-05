@@ -1,0 +1,20 @@
+{
+  "name": "ai-team-assistant",
+  "version": "0.3.0-rc.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.16.0 <25"
+  },
+  "scripts": {
+    "start": "node --experimental-strip-types src/server.ts",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "check:secrets": "node scripts/check-secrets.mjs"
+  },
+  "description": "Configurable self-hosted Telegram AI assistant for development teams",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Janndie/ai-team-assistant.git"
+  }
+}

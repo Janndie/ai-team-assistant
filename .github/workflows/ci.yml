@@ -1,0 +1,90 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.16.0'
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run check:secrets
+      - run: node --experimental-strip-types --check src/server.ts
+      - run: node --experimental-strip-types --check src/security.ts
+
+      - run: node scripts/smoke-demo.mjs
+  database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Start disposable PostgreSQL with pgvector
+        run: |
+          docker run --detach --name ata-ci-db -e POSTGRES_PASSWORD=ci-only-fixture pgvector/pgvector:0.8.7-pg16-trixie@sha256:c28c0b700f3f1b5eec14082b31ad6e7c8a566d14386323609c615315e7c0ffc8
+          for i in $(seq 1 60); do
+            if docker exec ata-ci-db pg_isready -h 127.0.0.1 -U postgres; then exit 0; fi
+            sleep 1
+          done
+          docker logs ata-ci-db
+          exit 1
+      - name: Apply schemas and verify grants, binding and retention
+        run: |
+          set -euo pipefail
+          for file in test/sql/bootstrap.sql db/setup.sql db/memory.sql db/memory-summaries.sql db/social-memory.sql db/social-memory-budget.sql db/social-memory-private-answers.sql db/portfolio-safety.sql db/self-hosted-memory.sql db/release-hardening.sql test/sql/security.sql test/sql/private-memory.sql test/sql/release-hardening.sql; do
+            echo "Applying $file"
+            docker exec -i ata-ci-db psql -X -U postgres -v ON_ERROR_STOP=1 < "$file"
+          done
+      - name: Remove disposable database
+        if: always()
+        run: docker rm -f ata-ci-db || true
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Start isolated database and REST API
+        run: |
+          set -euo pipefail
+          docker network create ata-e2e
+          docker run -d --name ata-e2e-db --network ata-e2e -e POSTGRES_PASSWORD=ci-only-fixture pgvector/pgvector:0.8.7-pg16-trixie@sha256:c28c0b700f3f1b5eec14082b31ad6e7c8a566d14386323609c615315e7c0ffc8
+          for i in $(seq 1 60); do
+            if docker exec ata-e2e-db pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          for file in test/sql/bootstrap.sql db/setup.sql db/memory.sql db/memory-summaries.sql db/social-memory.sql db/social-memory-budget.sql db/social-memory-private-answers.sql db/portfolio-safety.sql db/self-hosted-memory.sql db/release-hardening.sql; do
+            docker exec -i ata-e2e-db psql -X -U postgres -v ON_ERROR_STOP=1 < "$file"
+          done
+          docker exec ata-e2e-db psql -X -U postgres -v ON_ERROR_STOP=1 -c "alter role authenticator login password 'ci-rest-fixture'; grant anon, authenticated, service_role to authenticator;"
+          docker run -d --name ata-e2e-rest --network ata-e2e -p 127.0.0.1:39124:3000 -e PGRST_DB_URI=postgres://authenticator:ci-rest-fixture@ata-e2e-db:5432/postgres -e PGRST_DB_SCHEMAS=public -e PGRST_DB_EXTRA_SEARCH_PATH=extensions -e PGRST_DB_ANON_ROLE=anon -e PGRST_JWT_SECRET=synthetic-ci-signing-fixture-not-a-production-secret postgrest/postgrest:v12.2.12@sha256:5f4ce744539bbba786b4e24dbbd95bdb2a956dcf568c5374995a0ff4a68f5bd2
+          docker image inspect postgrest/postgrest:v12.2.12@sha256:5f4ce744539bbba786b4e24dbbd95bdb2a956dcf568c5374995a0ff4a68f5bd2 --format '{{json .RepoDigests}}'
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:39124/ >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: End-to-end acceptance with synthetic providers
+        run: node --experimental-strip-types scripts/acceptance-e2e.mjs
+      - name: Remove isolated containers
+        if: always()
+        run: |
+          docker logs ata-e2e-rest 2>/dev/null | tail -40 || true
+          docker rm -f ata-e2e-rest ata-e2e-db || true
+          docker network rm ata-e2e || true

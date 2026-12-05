@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+node_modules/
+*.log
+*.dump
+*.backup
+*.pem
+*.key
+*.p12
+*.pfx
+supabase/.temp/
+.supabase/.temp/
+*.jwk
+*signing-key*.json
+coverage/
+.DS_Store

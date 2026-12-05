@@ -1,0 +1,15 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {createHmac} from 'node:crypto';import {githubSignature,githubEvent,telegramEvent} from '../src/core.ts';import {toolPath,safePath,textPath,validRef,redact,declarations} from '../src/repository.ts';
+const repository={full_name:'example/team-project'};
+test('HMAC rejects modified body',()=>{const b=Buffer.from('{}');const sig='sha256='+createHmac('sha256','s').update(b).digest('hex');assert(githubSignature(b,'s',sig));assert(!githubSignature(Buffer.from('{ }'),'s',sig))});
+test('ignores other repository',()=>assert.equal(githubEvent('push',{repository:{full_name:'x/y'},ref:'refs/heads/main'}),null));
+test('ignores routine branch push',()=>assert.equal(githubEvent('push',{repository,ref:'refs/heads/feature'}),null));
+test('main push and CI failure matter',()=>{assert(githubEvent('push',{repository,ref:'refs/heads/main'}));assert(githubEvent('check_run',{repository,check_run:{conclusion:'failure'}}));assert.equal(githubEvent('check_run',{repository,check_run:{conclusion:'success'}}),null)});
+test('merge vs closure preserved',()=>assert.equal(githubEvent('pull_request',{repository,action:'closed',pull_request:{merged:false}})?.merged,false));
+const tg=(text:string)=>({message:{chat:{id:-1},message_thread_id:2,from:{id:3},text}});
+test('Telegram chat topic and identity enforced',()=>{assert(telegramEvent(tg('/prs'),'-1',2,['3']));assert.equal(telegramEvent(tg('/prs'),'-1',3,['3']),null);assert.equal(telegramEvent(tg('/prs'),'-1',2,['4']),null)});
+test('owner can casually chat',()=>{assert(telegramEvent(tg('ну ты и кадр'),'-1',2,['3'],['3']));assert.equal(telegramEvent(tg('ну ты и кадр'),'-1',2,['3']),null)});
+test('not addressed to another participant',()=>assert.equal(telegramEvent(tg('Коллега, глянь'),'-1',2,['3'],['3']),null));
+test('allowlisted GitHub GET paths only',()=>{assert.equal(toolPath('gh_get_pr_details',{pull_number:12}),'/pulls/12');assert.throws(()=>toolPath('gh_get_pr_details',{pull_number:'../secrets'}));assert.throws(()=>toolPath('delete_repo',{}))});
+test('text paths and refs restricted',()=>{assert(textPath('Assets/Game/Foo.cs'));assert(textPath('Assets/Main.unity'));assert(!textPath('Assets/file.png'));assert(!safePath('../.env'));assert(!safePath('foo/.env.local'));assert(!safePath('keys/a.pem'));assert(validRef('feature/camera'));assert(!validRef('main?url=x'));assert(!validRef('../main'))});
+test('common secret pattern redacted',()=>assert(!redact('token = ghp_'+ 'a'.repeat(32)).includes('ghp_')));
+test('21 original plus 5 new tools',()=>assert.equal(declarations.length,26));
